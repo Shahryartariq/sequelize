@@ -40,6 +40,15 @@ CREATE TABLE IF NOT EXISTS `Person` (
 );
 ```
 
+To create a composite unique key, use the same name in the `unique` option of each of its columns:
+
+```js
+queryInterface.createTable('Member', {
+  teamId: { type: DataTypes.INTEGER, unique: 'team_user' },
+  userId: { type: DataTypes.INTEGER, unique: 'team_user' },
+});
+```
+
 **Note:** Consider defining a Model instead and calling `YourModel.sync()` instead, which is a higher-level approach.
 
 ## Adding a column to a table

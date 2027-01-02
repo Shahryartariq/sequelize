@@ -94,6 +94,19 @@ export class AbstractQueryInterface extends AbstractQueryInterfaceTypeScript {
 
     attributes = mapValues(attributes, attribute => this.sequelize.normalizeAttribute(attribute));
 
+    // Models already include the unique keys of their attributes in their indexes
+    let uniqueIndexes = [];
+    if (!model) {
+      const extracted = this.#internals.extractNamedUniqueKeys(attributes);
+      attributes = extracted.attributes;
+
+      if (!this.sequelize.dialect.supports.createTable.uniqueKeys) {
+        uniqueIndexes = Object.entries(extracted.uniqueKeys);
+      } else if (Object.keys(extracted.uniqueKeys).length > 0) {
+        options.uniqueKeys = { ...extracted.uniqueKeys, ...options.uniqueKeys };
+      }
+    }
+
     for (const uniqueKey of Object.values(options.uniqueKeys ?? {})) {
       for (const field of uniqueKey.fields) {
         const columnName = typeof field === 'string' ? field : field.name;
@@ -136,7 +149,19 @@ export class AbstractQueryInterface extends AbstractQueryInterfaceTypeScript {
 
     const sql = this.queryGenerator.createTableQuery(tableName, attributes, options);
 
-    return await this.sequelize.queryRaw(sql, options);
+    // Like the unique keys of the other dialects, the indexes are not added to a table that already exists
+    const addsUniqueIndexes =
+      uniqueIndexes.length > 0 && !(await this.tableExists(tableName, options));
+
+    const result = await this.sequelize.queryRaw(sql, options);
+
+    if (addsUniqueIndexes) {
+      for (const [name, { fields }] of uniqueIndexes) {
+        await this.addIndex(tableName, { ...options, name, fields, unique: true });
+      }
+    }
+
+    return result;
   }
 
   /**

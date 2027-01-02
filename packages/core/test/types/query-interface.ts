@@ -17,7 +17,6 @@ async function test() {
       },
       // foreign key usage
       attr4: {
-        // @ts-expect-error -- unique attribute in createTable is boolean
         unique: 'attr4_pk',
         onDelete: 'CASCADE',
         onUpdate: 'CASCADE',

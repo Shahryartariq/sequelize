@@ -86,6 +86,45 @@ describe('QueryInterface#createTable', () => {
     });
   }
 
+  it('creates a composite unique key for columns with the same name in their unique option', async () => {
+    const attributes = {
+      id: { type: DataTypes.INTEGER, primaryKey: true },
+      systemId: { type: DataTypes.INTEGER, allowNull: false, unique: 'unique_action' },
+      ruleId: {
+        type: DataTypes.INTEGER,
+        allowNull: false,
+        columnName: 'rule_id',
+        unique: 'unique_action',
+      },
+    };
+
+    await queryInterface.createTable('unique_values', attributes);
+    // does nothing, the table already exists
+    await queryInterface.createTable('unique_values', attributes);
+
+    // Snowflake does not have indexes and does not enforce unique constraints.
+    if (dialect === 'snowflake') {
+      return;
+    }
+
+    const indexes = (await queryInterface.showIndex('unique_values')).filter(
+      index => !index.primary,
+    );
+    expect(indexes).to.have.length(1);
+    expect(indexes[0].name).to.equal('unique_action');
+    expect(indexes[0].unique).to.equal(true);
+    expect(indexes[0].fields.map(field => field.attribute)).to.deep.equal(['systemId', 'rule_id']);
+
+    await queryInterface.bulkInsert('unique_values', [
+      { id: 1, systemId: 1, rule_id: 1 },
+      { id: 2, systemId: 1, rule_id: 2 },
+      { id: 3, systemId: 2, rule_id: 1 },
+    ]);
+    await expect(
+      queryInterface.bulkInsert('unique_values', [{ id: 4, systemId: 1, rule_id: 1 }]),
+    ).to.be.rejectedWith(UniqueConstraintError);
+  });
+
   const uniqueColumnTypes = {
     STRING: { type: DataTypes.STRING, value: 'a' },
     BOOLEAN: { type: DataTypes.BOOLEAN, value: true },

@@ -205,9 +205,11 @@ export interface AddColumnOptions extends AddColumnQueryOptions, QueryRawOptions
 
 export interface CreateTableAttributeOptions<M extends Model = Model> extends AttributeOptions<M> {
   /**
-   * Apply unique constraint on a column
+   * If true, the column gets a unique constraint.
+   * If a name is provided, the column is part of the unique key with that name.
+   * Columns that use the same name are part of the same composite unique key.
    */
-  unique?: boolean;
+  unique?: AttributeOptions<M>['unique'];
 }
 
 /**

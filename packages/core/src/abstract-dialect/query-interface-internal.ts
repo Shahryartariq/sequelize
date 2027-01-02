@@ -1,3 +1,5 @@
+import { pojo } from '@sequelize/utils';
+import mapValues from 'lodash/mapValues.js';
 import assert from 'node:assert';
 import { QueryTypes } from '../enums.js';
 import type { AttributeOptions, NormalizedAttributeOptions } from '../model.js';
@@ -69,6 +71,45 @@ export class AbstractQueryInterfaceInternal {
       ...attribute,
       references: { ...attribute.references, table: { ...referencedTable, schema } },
     };
+  }
+
+  /**
+   * Collects the unique keys that are named by the "unique" option of the attributes.
+   * Attributes that use the same name are part of the same unique key.
+   *
+   * The attributes are returned with a "unique" option that only says whether the column is unique by itself.
+   *
+   * @param attributes The attributes, keyed by attribute name
+   */
+  extractNamedUniqueKeys(attributes: Record<string, AttributeOptions>): {
+    attributes: Record<string, AttributeOptions>;
+    uniqueKeys: Record<string, { fields: string[] }>;
+  } {
+    const uniqueKeys: Record<string, { fields: string[] }> = pojo();
+
+    const outAttributes = mapValues(attributes, (attribute, attributeName) => {
+      if (!attribute.unique || attribute.unique === true) {
+        return attribute;
+      }
+
+      const columnName = attribute.field || attribute.columnName || attributeName;
+      let isUniqueByItself = false;
+
+      for (const unique of [attribute.unique].flat()) {
+        const keyName = typeof unique === 'object' ? unique.name : unique;
+
+        if (typeof keyName === 'string') {
+          uniqueKeys[keyName] ??= { fields: [] };
+          uniqueKeys[keyName].fields.push(columnName);
+        } else if (unique) {
+          isUniqueByItself = true;
+        }
+      }
+
+      return { ...attribute, unique: isUniqueByItself };
+    });
+
+    return { attributes: outAttributes, uniqueKeys };
   }
 
   async showIndexRaw(tableName: TableOrModel, options?: QueryRawOptions): Promise<unknown> {

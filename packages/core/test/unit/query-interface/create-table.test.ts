@@ -5,6 +5,19 @@ import { createSequelizeInstance, expectsql, sequelize } from '../../support.js'
 
 const dialect = sequelize.dialect;
 
+function getUniqueKeySql(name: string, quotedColumns: string[]): string {
+  const quotedName = sequelize.queryGenerator.quoteIdentifier(name);
+  const columns = quotedColumns.join(', ');
+
+  if (!dialect.supports.createTable.uniqueKeys) {
+    return `CREATE UNIQUE INDEX ${quotedName} ON ${sequelize.queryGenerator.quoteTable('table')} (${columns})`;
+  }
+
+  return ['mariadb', 'mysql', 'snowflake'].includes(dialect.name)
+    ? `UNIQUE ${quotedName} (${columns})`
+    : `CONSTRAINT ${quotedName} UNIQUE (${columns})`;
+}
+
 describe('QueryInterface#createTable', () => {
   afterEach(() => {
     sinon.restore();
@@ -147,6 +160,112 @@ describe('QueryInterface#createTable', () => {
       // oracle uses BLOB with CHECK constraint and JSON_NULL isn't allowed.
       oracle: `BEGIN EXECUTE IMMEDIATE 'CREATE TABLE "table" ("json" BLOB CHECK ("json" IS JSON))'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -955 THEN RAISE; END IF; END;`,
     });
+  });
+
+  describe('with a named "unique" option', () => {
+    it('adds the columns that use the same name to one unique key', async () => {
+      const stub = sinon.stub(sequelize, 'queryRaw').resolves([] as any);
+
+      await sequelize.queryInterface.createTable('table', {
+        systemId: { type: DataTypes.INTEGER, allowNull: false, unique: 'action' },
+        ruleId: {
+          type: DataTypes.INTEGER,
+          allowNull: false,
+          columnName: 'rule_id',
+          unique: { name: 'action' },
+        },
+      });
+
+      const queries = stub.getCalls().map(call => call.args[0]);
+
+      if (!dialect.supports.createTable.uniqueKeys) {
+        expect(queries.slice(-2)).to.deep.equal([
+          'CREATE TABLE IF NOT EXISTS `table` (`systemId` INTEGER NOT NULL, `rule_id` INTEGER NOT NULL);',
+          'CREATE UNIQUE INDEX `action` ON `table` (`systemId`, `rule_id`)',
+        ]);
+
+        return;
+      }
+
+      expect(queries).to.have.length(1);
+      expectsql(queries[0], {
+        postgres:
+          'CREATE TABLE IF NOT EXISTS "table" ("systemId" INTEGER NOT NULL, "rule_id" INTEGER NOT NULL, CONSTRAINT "action" UNIQUE ("systemId", "rule_id"));',
+        'mariadb mysql':
+          'CREATE TABLE IF NOT EXISTS `table` (`systemId` INTEGER NOT NULL, `rule_id` INTEGER NOT NULL, UNIQUE `action` (`systemId`, `rule_id`)) ENGINE=InnoDB;',
+        mssql: `IF OBJECT_ID(N'[table]', 'U') IS NULL CREATE TABLE [table] ([systemId] INTEGER NOT NULL, [rule_id] INTEGER NOT NULL, CONSTRAINT [action] UNIQUE ([systemId], [rule_id]));`,
+        snowflake:
+          'CREATE TABLE IF NOT EXISTS "table" ("systemId" INTEGER NOT NULL, "rule_id" INTEGER NOT NULL, UNIQUE "action" ("systemId", "rule_id"));',
+        db2: 'CREATE TABLE IF NOT EXISTS "table" ("systemId" INTEGER NOT NULL, "rule_id" INTEGER NOT NULL, CONSTRAINT "action" UNIQUE ("systemId", "rule_id"));',
+        ibmi: `BEGIN DECLARE CONTINUE HANDLER FOR SQLSTATE VALUE '42710' BEGIN END; CREATE TABLE "table" ("systemId" INTEGER NOT NULL, "rule_id" INTEGER NOT NULL, CONSTRAINT "action" UNIQUE ("systemId", "rule_id")); END`,
+        oracle: `BEGIN EXECUTE IMMEDIATE 'CREATE TABLE "table" ("systemId" INTEGER NOT NULL, "rule_id" INTEGER NOT NULL, CONSTRAINT "action" UNIQUE ("systemId", "rule_id"))'; EXCEPTION WHEN OTHERS THEN IF SQLCODE != -955 THEN RAISE; END IF; END;`,
+      });
+    });
+
+    it('supports a list of unique keys', async () => {
+      const stub = sinon.stub(sequelize, 'queryRaw').resolves([] as any);
+      const column = { type: 'INTEGER', allowNull: false };
+
+      await sequelize.queryInterface.createTable('table', {
+        a: { ...column, unique: [true, 'first'] },
+        b: { ...column, unique: ['first', 'second', false] },
+        c: { ...column, unique: 'second' },
+      });
+
+      const { queryGenerator } = sequelize;
+      const [a, b, c] = ['a', 'b', 'c'].map(name => queryGenerator.quoteIdentifier(name));
+      const uniqueColumnSql = queryGenerator.attributeToSql(
+        { ...column, unique: true },
+        { context: 'createTable' },
+      );
+      const query = stub
+        .getCalls()
+        .map(call => call.args[0])
+        .join('\n');
+
+      expect(query).to.include(`${a} ${uniqueColumnSql}`);
+      expect(query).not.to.include(`${b} ${uniqueColumnSql}`);
+      expect(query).to.include(getUniqueKeySql('first', [a, b]));
+      expect(query).to.include(getUniqueKeySql('second', [b, c]));
+    });
+
+    if (dialect.supports.createTable.uniqueKeys) {
+      it('keeps the unique keys of the "uniqueKeys" option', async () => {
+        const stub = sinon.stub(sequelize, 'queryRaw').resolves([] as any);
+        const options = {
+          uniqueKeys: { first: { fields: ['b', 'a'] }, second: { fields: ['b'] } },
+        };
+
+        await sequelize.queryInterface.createTable(
+          'table',
+          {
+            a: { type: DataTypes.INTEGER, allowNull: false, unique: ['first', 'third'] },
+            b: { type: DataTypes.INTEGER, allowNull: false },
+          },
+          options,
+        );
+
+        const { queryGenerator } = sequelize;
+        const [a, b] = ['a', 'b'].map(name => queryGenerator.quoteIdentifier(name));
+        const query = stub.firstCall.args[0];
+
+        expect(query).to.include(getUniqueKeySql('first', [b, a]));
+        expect(query).not.to.include(getUniqueKeySql('first', [a]));
+        expect(query).to.include(getUniqueKeySql('second', [b]));
+        expect(query).to.include(getUniqueKeySql('third', [a]));
+        expect(Object.keys(options.uniqueKeys)).to.deep.equal(['first', 'second']);
+      });
+    } else {
+      it('does not add the unique keys to a table that already exists', async () => {
+        const stub = sinon.stub(sequelize, 'queryRaw').resolves([{ name: 'table' }] as any);
+
+        await sequelize.queryInterface.createTable('table', {
+          a: { type: DataTypes.INTEGER, unique: 'first' },
+        });
+
+        expect(stub.lastCall.args[0]).to.equal('CREATE TABLE IF NOT EXISTS `table` (`a` INTEGER);');
+      });
+    }
   });
 
   if (['mysql', 'mssql', 'db2', 'ibmi', 'oracle'].includes(dialect.name)) {
